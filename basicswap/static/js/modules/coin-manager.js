@@ -38,6 +38,19 @@ const CoinManager = (function() {
             icon: 'Particl.png'
         },
         {
+            symbol: 'VEIL',
+            name: 'veil',
+            displayName: 'Veil',
+            aliases: ['veil'],
+            variants: ['Veil'],
+            coingeckoId: 'veil',
+            cryptocompareId: 'VEIL',
+            usesCryptoCompare: false,
+            usesCoinGecko: true,
+            historicalDays: 30,
+            icon: 'Veil.png'
+        },
+        {
             symbol: 'BCH',
             name: 'bitcoin-cash',
             displayName: 'Bitcoin Cash',

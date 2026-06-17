@@ -86,6 +86,26 @@ MAGIC_BYTES = {
 PARTICL_BLOCK_VERSION = 0xa0
 PARTICL_TX_VERSION = 0xa0
 PARTICL_TX_ANON_MARKER = 0xffffffa0
+# Veil shares Particl's tx LAYOUT (locktime-first, typed outputs) but uses a
+# 4-byte version field (value 2) instead of Particl's self-identifying 1-byte
+# 0xA0. Because version 2 collides with a standard Bitcoin tx, Veil-format txns
+# cannot be auto-detected from the version byte; the owning interface marks the
+# CTransaction with is_veil=True so (de)serialize use the Veil layout.
+VEIL_TX_VERSION = 2
+
+# Module-level context: the Veil interface sets this True while it builds/parses
+# its own transactions, so every CTransaction() constructed inside the base
+# BTCInterface tx-builder methods (which cannot be individually overridden
+# without massive duplication) defaults to Veil serialisation. The flag is set
+# via set_active_tx_is_veil() around Veil interface operations.
+_ACTIVE_TX_IS_VEIL = False
+
+
+def set_active_tx_is_veil(value: bool) -> bool:
+    global _ACTIVE_TX_IS_VEIL
+    prev = _ACTIVE_TX_IS_VEIL
+    _ACTIVE_TX_IS_VEIL = value
+    return prev
 OUTPUT_TYPE_STANDARD = 1
 OUTPUT_TYPE_CT = 2
 OUTPUT_TYPE_RINGCT = 3
@@ -482,11 +502,12 @@ class CTxIn:
 
 
 class CTxOut:
-    __slots__ = ("nValue", "scriptPubKey")
+    __slots__ = ("nValue", "scriptPubKey", "veil_type")
 
     def __init__(self, nValue=0, scriptPubKey=b""):
         self.nValue = nValue
         self.scriptPubKey = scriptPubKey
+        self.veil_type = 1  # Veil output type byte (1 = standard); ignored by non-Veil paths
 
     def deserialize(self, f):
         self.nValue = int.from_bytes(f.read(8), "little", signed=True)
@@ -620,7 +641,7 @@ class CTxWitness:
 
 class CTransaction:
     __slots__ = ("hash", "nLockTime", "nVersion", "sha256", "vin", "vout",
-                 "wit")
+                 "wit", "is_veil", "_veil_reserved")
 
     def __init__(self, tx=None):
         if tx is None:
@@ -631,6 +652,8 @@ class CTransaction:
             self.nLockTime = 0
             self.sha256 = None
             self.hash = None
+            self.is_veil = _ACTIVE_TX_IS_VEIL
+            self._veil_reserved = b"\x00\x00\x00"
         else:
             self.nVersion = tx.nVersion
             self.vin = copy.deepcopy(tx.vin)
@@ -639,8 +662,40 @@ class CTransaction:
             self.sha256 = tx.sha256
             self.hash = tx.hash
             self.wit = copy.deepcopy(tx.wit)
+            self.is_veil = getattr(tx, "is_veil", False)
+            self._veil_reserved = getattr(tx, "_veil_reserved", b"\x00\x00\x00")
 
     def deserialize(self, f, allow_witness: bool = True):
+        if self.is_veil:
+            # Veil layout (confirmed against node output):
+            #   version(4 LE) | 3 reserved bytes | vin (plain CTxIn) |
+            #   vout_count | vout[ type_byte + CTxOut body ] | [witness if flag] (no tail locktime)
+            # The segwit flag lives in BYTE 2 of the 4-byte version field
+            #   (flag = (raw_version >> 16) & 0xff). When set, witness data is
+            #   appended after the outputs. The txid is computed over the
+            #   witness-stripped form (flag cleared, no witness), so we store the
+            #   masked version and read/keep witness separately.
+            raw_version = int.from_bytes(f.read(4), "little")
+            veil_flag = (raw_version >> 16) & 0xFF
+            self.nVersion = raw_version & 0xFF00FFFF  # clear flag byte
+            self._veil_reserved = f.read(3)
+            self.vin = deser_vector(f, CTxIn)
+            num_outputs = deser_compact_size(f)
+            self.vout.clear()
+            for i in range(num_outputs):
+                otype = int.from_bytes(f.read(1), "little")
+                txo = CTxOut()
+                txo.deserialize(f)
+                txo.veil_type = otype
+                self.vout.append(txo)
+            self.wit.vtxinwit = [CTxInWitness() for i in range(len(self.vin))]
+            if veil_flag & 1 and allow_witness:
+                self.wit.deserialize(f)
+            self.nLockTime = 0
+            self.sha256 = None
+            self.hash = None
+            return
+
         self.nVersion = int.from_bytes(f.read(1), "little")
         if self.nVersion == PARTICL_TX_VERSION:
             self.nVersion |= int.from_bytes(f.read(1), "little") << 8
@@ -687,6 +742,16 @@ class CTransaction:
         self.hash = None
 
     def serialize_without_witness(self, include_rangeproof=False):
+        if self.is_veil:
+            # Witness-stripped form (txid): version with segwit flag byte cleared.
+            r = (self.nVersion & 0xFF00FFFF).to_bytes(4, "little")
+            r += getattr(self, "_veil_reserved", b"\x00\x00\x00")
+            r += ser_vector(self.vin)
+            r += ser_compact_size(len(self.vout))
+            for txo in self.vout:
+                r += bytes((getattr(txo, "veil_type", 1),))
+                r += txo.serialize()
+            return r
         if self.nVersion & 0xff == PARTICL_TX_VERSION:
             r = self.nVersion.to_bytes(2, "little")
             r += self.nLockTime.to_bytes(4, "little")
@@ -705,6 +770,23 @@ class CTransaction:
 
     # Only serialize with witness when explicitly called for
     def serialize_with_witness(self):
+        if self.is_veil:
+            has_witness = not self.wit.is_null()
+            # Build header with the segwit flag (byte 2) set iff witness present.
+            flag = 1 if has_witness else 0
+            version_with_flag = (self.nVersion & 0xFF00FFFF) | (flag << 16)
+            r = version_with_flag.to_bytes(4, "little")
+            r += getattr(self, "_veil_reserved", b"\x00\x00\x00")
+            r += ser_vector(self.vin)
+            r += ser_compact_size(len(self.vout))
+            for txo in self.vout:
+                r += bytes((getattr(txo, "veil_type", 1),))
+                r += txo.serialize()
+            if has_witness:
+                while len(self.wit.vtxinwit) < len(self.vin):
+                    self.wit.vtxinwit.append(CTxInWitness())
+                r += self.wit.serialize()
+            return r
         if self.nVersion & 0xff == PARTICL_TX_VERSION:
             r = self.serialize_without_witness(include_rangeproof=True)
             while len(self.wit.vtxinwit) < len(self.vin):
@@ -749,6 +831,18 @@ class CTransaction:
     # We will only cache the serialization without witness in
     # self.sha256 and self.hash -- those are expected to be the txid.
     def calc_sha256(self, with_witness=False):
+        if self.is_veil:
+            # Veil computes the txid over the WITNESS-INCLUSIVE serialisation
+            # (no BIP141 txid-immutability). Use it for both sha256 (txid int,
+            # used by builders via tx.sha256) and hash, so every place that
+            # derives the lock/refund txid agrees with the node/chain.
+            ser = self.serialize_with_witness()
+            if with_witness:
+                return uint256_from_str(hash256(ser))
+            self.sha256 = uint256_from_str(hash256(ser))
+            self.hash = hash256(ser)[::-1].hex()
+            return
+
         if with_witness:
             # Don't cache the result, just return it
             return uint256_from_str(hash256(self.serialize_with_witness()))

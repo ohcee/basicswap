@@ -537,6 +537,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             Coins.PART_ANON,
             Coins.FIRO,
             Coins.DOGE,
+            Coins.VEIL_RINGCT,
         )
         self.adaptor_swap_only_coins = self.scriptless_coins + (
             Coins.PART_BLIND,
@@ -902,6 +903,12 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
         if coin == Coins.LTC:
             self.coin_clients[Coins.LTC_MWEB] = self.coin_clients[coin]
 
+        if coin == Coins.VEIL:
+            self.coin_clients[coin]["anon_tx_ring_size"] = chain_client_settings.get(
+                "anon_tx_ring_size", 5
+            )
+            self.coin_clients[Coins.VEIL_RINGCT] = self.coin_clients[coin]
+
         if self.coin_clients[coin]["connection_type"] == "rpc":
             if coin == Coins.DCR:
                 self.coin_clients[coin]["walletrpcport"] = chain_client_settings[
@@ -1051,6 +1058,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
         if coin == Coins.PART_BLIND:
             use_coinid = Coins.PART
             interface_ind = "interface_blind"
+        if coin == Coins.VEIL_RINGCT:
+            use_coinid = Coins.VEIL
+            interface_ind = "interface_anon"
         if coin == Coins.LTC_MWEB:
             use_coinid = Coins.LTC
             interface_ind = "interface_mweb"
@@ -1068,6 +1078,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
         if coin == Coins.PART_BLIND:
             use_coinid = Coins.PART
             interface_ind = "interface_blind"
+        if coin == Coins.VEIL_RINGCT:
+            use_coinid = Coins.VEIL
+            interface_ind = "interface_anon"
         if coin == Coins.LTC_MWEB:
             use_coinid = Coins.LTC
             interface_ind = "interface_mweb"
@@ -1189,6 +1202,15 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             from .interface.dash import DASHInterface
 
             return DASHInterface(self.coin_clients[coin], self.chain, self)
+        elif coin == Coins.VEIL:
+            from .interface.veil import VEILInterface
+            from .interface.veil_anon import VEILInterfaceAnon
+
+            interface = VEILInterface(self.coin_clients[coin], self.chain, self)
+            self.coin_clients[coin]["interface_anon"] = VEILInterfaceAnon(
+                self.coin_clients[coin], self.chain, self
+            )
+            return interface
         elif coin == Coins.FIRO:
             from .interface.firo import FIROInterface
 
@@ -7956,8 +7978,8 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                             raise TemporaryError("Debug: Waiting for Coin B Lock Tx")
                         txid = ci_from.publishTx(xmr_swap.a_lock_refund_tx)
 
-                        # BCH txids change
-                        if self.isBchXmrSwap(offer):
+                        # Malleable-txid coins (BCH / Veil): txids change on sign
+                        if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                             self.log.debug(
                                 "Recomputing refund spend transaction and txid after submitting lock tx spend."
                             )
@@ -9023,15 +9045,15 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             bid.xmr_a_lock_tx.spend_txid = spending_txid
 
             is_spending_lock_tx = False
-            if self.isBchXmrSwap(offer):
+            if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                 is_spending_lock_tx = self.ci(coin_from).isSpendingLockTx(spend_tx)
 
             if spending_txid == xmr_swap.a_lock_spend_tx_id or (
                 i2b(spend_tx.vin[0].prevout.hash) == xmr_swap.a_lock_tx_id
                 and is_spending_lock_tx
             ):
-                # bch txids change
-                if self.isBchXmrSwap(offer):
+                # Malleable-txid coins (BCH / Veil): adopt observed spend txid
+                if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                     xmr_swap.a_lock_spend_tx_id = spending_txid
                     xmr_swap.a_lock_spend_tx = bytes.fromhex(spend_txn_hex)
 
@@ -9075,8 +9097,8 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                 and not is_spending_lock_tx
             ):
                 self.log.debug("Coin a lock tx spent by lock refund tx.")
-                # bch txids change
-                if self.isBchXmrSwap(offer):
+                # Malleable-txid coins (BCH / Veil): txids change on sign
+                if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                     self.log.debug(
                         "Recomputing refund spend transaction and txid after lock tx spent."
                     )
@@ -9164,7 +9186,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             spend_tx = ci_from.loadTx(h2b(spend_txn_hex))
 
             is_spending_lock_refund_tx = False
-            if self.isBchXmrSwap(offer):
+            if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                 is_spending_lock_refund_tx = ci_from.isSpendingLockRefundTx(spend_tx)
 
             if spending_txid == xmr_swap.a_lock_refund_spend_tx_id or (
@@ -9175,12 +9197,12 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                     f"Found coin a lock refund spend tx, bid {self.log.id(bid_id)}."
                 )
 
-                # bch txids change
-                if self.isBchXmrSwap(offer):
+                # Malleable-txid coins (BCH / Veil): adopt observed txid
+                if self.isBchXmrSwap(offer) or ci_from.txids_are_malleable():
                     xmr_swap.a_lock_refund_spend_tx_id = spending_txid
                     xmr_swap.a_lock_refund_spend_tx = bytes.fromhex(spend_txn_hex)
 
-                    if was_received:
+                    if was_received and self.isBchXmrSwap(offer):
                         self.removeWatchedScript(
                             coin_from, bid_id, None, TxTypes.BCH_MERCY
                         )
@@ -11560,9 +11582,12 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                 f"Sent XMR_BID_TXN_SIGS_FL {self.logIDM(coin_a_lock_tx_sigs_l_msg_id)} for bid {self.log.id(bid_id)}."
             )
 
-            if ci_from.watch_blocks_for_scripts() and self.isBchXmrSwap(offer):
-                # BCH doesn't have segwit
-                # Lock txid will change when signed.
+            if ci_from.watch_blocks_for_scripts() and (
+                self.isBchXmrSwap(offer) or ci_from.txids_are_malleable()
+            ):
+                # Coin lacks segwit txid-immutability (BCH / Veil).
+                # Lock txid will change when signed, so watch the chain for the
+                # script/output instead of a pre-computed txid.
                 # TODO: BCH Watchonly: Remove when BCH watchonly works.
                 a_lock_tx_id = None
             else:
@@ -11667,7 +11692,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
 
         if lock_tx_sent is False:
             lock_tx_signed = ci_from.signTxWithWallet(xmr_swap.a_lock_tx)
-            if not self.isBchXmrSwap(offer):
+            if not self.isBchXmrSwap(offer) and not ci_from.txids_are_malleable():
                 # Double check txid hasn't changed, can happen if the prevouts are not segwit
                 if ci_from.getTxid(lock_tx_signed) != xmr_swap.a_lock_tx_id:
                     self.log.debug(f"Before tx {xmr_swap.a_lock_tx.hex()}")
@@ -11677,7 +11702,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             txid_hex = ci_from.publishTx(lock_tx_signed)
 
             if txid_hex != b2h(xmr_swap.a_lock_tx_id):
-                if not self.isBchXmrSwap(offer):
+                if not self.isBchXmrSwap(offer) and not ci_from.txids_are_malleable():
                     raise ValueError("Coin A lock tx txid changed after sending!")
 
                 self.log.info(
@@ -11697,6 +11722,26 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                 tx.vin[0].prevout.hash = b2i(xmr_swap.a_lock_tx_id)
                 xmr_swap.a_lock_spend_tx = tx.serialize_without_witness()
                 xmr_swap.a_lock_spend_tx_id = ci_from.getTxid(xmr_swap.a_lock_spend_tx)
+
+                # Malleable-txid coins: the leader's encrypted signature on the
+                # lock-spend tx was created BEFORE this recompute, signing the
+                # pre-recompute spend tx. The follower will rebuild the same
+                # post-recompute spend tx (via its own observation of the on-chain
+                # lock txid) and verify the esig against that. Re-sign the esig
+                # over the recomputed spend tx so both sides agree.
+                kal = self.getPathKey(
+                    coin_from, coin_to, bid.created_at,
+                    xmr_swap.contract_count, KeyTypes.KAL,
+                )
+                prevout_amount = ci_from.getLockTxSwapOutputValue(bid, xmr_swap)
+                xmr_swap.al_lock_spend_tx_esig = ci_from.signTxOtVES(
+                    kal,
+                    xmr_swap.pkasf,
+                    xmr_swap.a_lock_spend_tx,
+                    0,
+                    xmr_swap.a_lock_tx_script,
+                    prevout_amount,
+                )
 
                 vout_pos = ci_from.getTxOutputPos(
                     xmr_swap.a_lock_tx, xmr_swap.a_lock_tx_script
@@ -13401,6 +13446,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                         k == Coins.PART_ANON
                         or k == Coins.PART_BLIND
                         or k == Coins.LTC_MWEB
+                        or k == Coins.VEIL_RINGCT
                     ):
                         continue
                     if len(c["watched_outputs"]) > 0 or len(c["watched_scripts"]):

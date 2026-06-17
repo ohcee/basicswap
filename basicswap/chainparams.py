@@ -33,6 +33,8 @@ class Coins(IntEnum):
     # ZANO = 16
     BCH = 17
     DOGE = 18
+    VEIL = 19
+    VEIL_RINGCT = 20
 
 
 class Fiat(IntEnum):
@@ -499,6 +501,50 @@ chainparams = {
             "script_address": 196,
             "key_prefix": 239,
             "hrp": "",
+            "bip44": 1,
+            "min_amount": 100000,
+            "max_amount": 10000000 * COIN,
+        },
+    },
+    Coins.VEIL: {
+        "name": "veil",
+        "ticker": "VEIL",
+        "message_magic": "Veil Signed Message:\n",
+        "blocks_target": 60,
+        "decimal_places": 8,
+        "has_cltv": True,
+        "has_csv": True,
+        "has_segwit": True,
+        "has_multiwallet": False,
+        "mainnet": {
+            "rpcport": 58812,
+            "pubkey_address": 70,
+            "script_address": 5,
+            "key_prefix": 128,
+            "hrp": "bv",
+            "stealth_hrp": "sv",
+            "bip44": 698,
+            "min_amount": 100000,
+            "max_amount": 10000000 * COIN,
+        },
+        "testnet": {
+            "rpcport": 58813,
+            "pubkey_address": 111,
+            "script_address": 196,
+            "key_prefix": 239,
+            "hrp": "tv",
+            "stealth_hrp": "tps",
+            "bip44": 1,
+            "min_amount": 100000,
+            "max_amount": 10000000 * COIN,
+        },
+        "regtest": {
+            "rpcport": 58823,
+            "pubkey_address": 111,
+            "script_address": 196,
+            "key_prefix": 239,
+            "hrp": "tv",
+            "stealth_hrp": "tps",
             "bip44": 1,
             "min_amount": 100000,
             "max_amount": 10000000 * COIN,

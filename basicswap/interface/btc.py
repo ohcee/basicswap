@@ -193,6 +193,15 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         return Coins.BTC
 
     @staticmethod
+    def txids_are_malleable() -> bool:
+        # Segwit coins commit the witness outside the txid, so a tx's txid is
+        # fixed before it is signed. Coins that hash the witness into the txid
+        # (BCH, and Veil which inherited a pre-BIP141 txid from old Particl)
+        # return True; the swap state machine then recomputes dependent txids
+        # after the lock tx is published and detects spends by prevout.
+        return False
+
+    @staticmethod
     def COIN():
         return COIN
 
@@ -1799,6 +1808,14 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
 
         return True
 
+    def getSegwitSignatureHash(
+        self, prevout_script, tx, input_n: int, hashtype: int, prevout_value: int
+    ):
+        # Override point for coins whose BIP143 sighash differs. Base = standard.
+        return SegwitV0SignatureHash(
+            prevout_script, tx, input_n, hashtype, prevout_value
+        )
+
     def signTx(
         self,
         key_bytes: bytes,
@@ -1808,7 +1825,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value: int,
     ) -> bytes:
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
+        sig_hash = self.getSegwitSignatureHash(
             prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
         )
 
@@ -1835,7 +1852,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value: int,
     ) -> bytes:
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
+        sig_hash = self.getSegwitSignatureHash(
             prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
         )
 
@@ -1852,7 +1869,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value,
     ):
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
+        sig_hash = self.getSegwitSignatureHash(
             prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
         )
         return ecdsaotves_enc_verify(Ks, Ke, sig_hash, ct)
@@ -1873,7 +1890,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value: int,
     ) -> bool:
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
+        sig_hash = self.getSegwitSignatureHash(
             prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
         )
 
