@@ -6522,6 +6522,16 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                 xmr_swap.a_lock_tx = ci_from.fundSCLockTx(
                     xmr_swap.a_lock_tx, a_fee_rate, xmr_swap.vkbv
                 )
+                # Malleable-txid coins (Veil): the txid includes the witness,
+                # so wallet-signing the lock tx later (in sendXmrBidCoinALockTx)
+                # would change its txid, invalidating the refund tx signatures
+                # that are computed against the pre-signing txid. Sign now so
+                # getTxid below returns the post-signing (stable) txid, and the
+                # refund/spend txs reference the correct prevout from the start.
+                if ci_from.txids_are_malleable():
+                    xmr_swap.a_lock_tx = ci_from.signTxWithWallet(
+                        xmr_swap.a_lock_tx
+                    )
 
             xmr_swap.a_lock_tx_id = ci_from.getTxid(xmr_swap.a_lock_tx)
             (

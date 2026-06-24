@@ -25,6 +25,7 @@ from io import BytesIO
 import random
 import socket
 import struct
+import threading
 import time
 
 from .siphash import siphash256
@@ -93,18 +94,24 @@ PARTICL_TX_ANON_MARKER = 0xffffffa0
 # CTransaction with is_veil=True so (de)serialize use the Veil layout.
 VEIL_TX_VERSION = 2
 
-# Module-level context: the Veil interface sets this True while it builds/parses
+# Per-thread context: the Veil interface sets this True while it builds/parses
 # its own transactions, so every CTransaction() constructed inside the base
 # BTCInterface tx-builder methods (which cannot be individually overridden
 # without massive duplication) defaults to Veil serialisation. The flag is set
 # via set_active_tx_is_veil() around Veil interface operations.
-_ACTIVE_TX_IS_VEIL = False
+#
+# Thread-local rather than a plain module global: BasicSwap builds transactions
+# on multiple threads (per-coin poll threads, the thread pool). A process-global
+# would let a Veil flag set on one thread bleed into a non-Veil tx being
+# serialised on another. Each thread carries its own flag, defaulting False, so
+# Veil context never leaks across threads. The save/restore (prev) pattern still
+# handles re-entrancy within a single thread.
+_veil_ctx = threading.local()
 
 
 def set_active_tx_is_veil(value: bool) -> bool:
-    global _ACTIVE_TX_IS_VEIL
-    prev = _ACTIVE_TX_IS_VEIL
-    _ACTIVE_TX_IS_VEIL = value
+    prev = getattr(_veil_ctx, "active", False)
+    _veil_ctx.active = value
     return prev
 OUTPUT_TYPE_STANDARD = 1
 OUTPUT_TYPE_CT = 2
@@ -652,7 +659,7 @@ class CTransaction:
             self.nLockTime = 0
             self.sha256 = None
             self.hash = None
-            self.is_veil = _ACTIVE_TX_IS_VEIL
+            self.is_veil = getattr(_veil_ctx, "active", False)
             self._veil_reserved = b"\x00\x00\x00"
         else:
             self.nVersion = tx.nVersion
